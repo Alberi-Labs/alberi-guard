@@ -44,8 +44,8 @@ for (const f of rastreados) {
 }
 for (const ex of rastreados.filter((f) => /\.env\.(example|sample|template)$/.test(f))) {
   for (const [i, linha] of ler(ex).split('\n').entries()) {
-    const v = linha.split('=').slice(1).join('=').trim().replace(/^["']|["']$/g, '');
-    if (/(SECRET|PASSWORD|SENHA|TOKEN|KEY)/i.test(linha) && v.length >= 20 && !/(xxx|changeme|seu|your|example|aqui|<|\*)/i.test(v))
+    const v = linha.split('=').slice(1).join('=').replace(/\s+#.*$/, '').trim().replace(/^["']|["']$/g, '');
+    if (/(SECRET|PASSWORD|SENHA|TOKEN|KEY)/i.test(linha.split('=')[0]) && v.length >= 20 && !/\s/.test(v) && !/(xxx|changeme|seu|your|example|aqui|<|\*)/i.test(v))
       add('alto', 'Valor com cara de segredo real no .env de exemplo', `${ex}:${i + 1}`, linha.split('=')[0], 'Trocar por valor fictício e revogar se for real');
   }
 }
@@ -82,7 +82,8 @@ if (ehNest) {
   const main = ler('src/main.ts');
   const appModule = ler('src/app.module.ts');
   const limiteGlobal =
-    /ThrottlerGuard/.test(appModule) || /express-rate-limit|rateLimit\(|app\.use\(\s*limite\w*/i.test(main) || algum(/provide:\s*APP_GUARD,\s*useClass:\s*ThrottlerGuard/);
+    /ThrottlerGuard/.test(appModule) ||
+    (/ThrottlerModule\.forRoot/.test(appModule) && /provide:\s*APP_GUARD,\s*useClass:\s*\w*Throttler\w*/.test(appModule)) || /express-rate-limit|rateLimit\(|app\.use\(\s*limite\w*/i.test(main) || algum(/provide:\s*APP_GUARD,\s*useClass:\s*ThrottlerGuard/);
   if (!limiteGlobal) {
     const parcial = algum(/@(Throttle|Limite|RateLimit)\(/);
     add(
@@ -200,7 +201,7 @@ if (existsSync(join(raiz, 'package.json'))) {
   const lock = ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb'].find((l) => existsSync(join(raiz, l)));
   if (!lock) add('alto', 'Sem lockfile', 'package.json', 'Cada instalação pode puxar uma versão nova, inclusive uma comprometida.', 'Commitar o package-lock.json e usar npm ci');
   for (const [nome, v] of Object.entries(deps))
-    if (/^(git|github:|http|file:|link:)/.test(String(v)) || String(v).includes('/') && !String(v).startsWith('npm:'))
+    if (/^(git|github:|http)/.test(String(v)) || (String(v).includes('/') && !/^(npm:|file:|link:)/.test(String(v))))
       add('medio', `Dependência fora do npm: ${nome}`, 'package.json', String(v), 'Preferir versão publicada e fixada');
   for (const [nome, v] of Object.entries(deps)) if (v === '*' || v === 'latest') add('medio', `Dependência sem versão: ${nome}@${v}`, 'package.json', '', 'Fixar a versão');
   if (lock === 'package-lock.json') {

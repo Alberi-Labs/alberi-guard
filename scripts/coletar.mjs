@@ -77,7 +77,7 @@ export function coletar(dir) {
 
   const semgrep = ler('semgrep.json');
   if (semgrep?.results) {
-    const mapa = { ERROR: 'alto', WARNING: 'medio', INFO: 'baixo' };
+    const mapa = { CRITICAL: 'critico', ERROR: 'alto', HIGH: 'alto', WARNING: 'medio', MEDIUM: 'medio', INFO: 'baixo', LOW: 'baixo' };
     for (const s of semgrep.results) add('semgrep', mapa[s.extra?.severity], s.check_id.split('.').pop(), `${s.path}:${s.start?.line}`, s.extra?.message ?? '');
     if (semgrep.errors?.length) avisos.push(`semgrep teve ${semgrep.errors.length} erro(s) de análise`);
   }
