@@ -1,0 +1,61 @@
+rules:
+  - id: alberi-guard-sql-interpolado
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: SQL montado com interpolação. Confira se o trecho interpolado vem só do código; valor do usuário deve ir como parâmetro.
+    patterns:
+      - pattern-either:
+          - pattern: $X.query(`...${$V}...`, ...)
+          - pattern: $X.query("..." + $V, ...)
+          - pattern: $X.where(`...${$V}...`, ...)
+          - pattern: $X.andWhere(`...${$V}...`, ...)
+          - pattern: $X.orWhere(`...${$V}...`, ...)
+          - pattern: $X.having(`...${$V}...`, ...)
+          - pattern: $X.orderBy(`...${$V}...`, ...)
+          - pattern: $X.addOrderBy(`...${$V}...`, ...)
+      # Ignora lista de placeholders, constante em maiúsculas e ternário entre textos fixos.
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^(?![\s\S]*\.map\(\s*\(\)\s*=>\s*["'`]\?["'`]\s*\)\s*\.join)(?![A-Z_][A-Z0-9_]*$)(?![\s\S]*\?\s*["'][^"']*["']\s*:\s*["'][^"']*["']\s*$)[\s\S]*$
+
+  - id: alberi-guard-upload-sem-limite
+    languages: [typescript]
+    severity: WARNING
+    message: Upload sem limits. Defina limits.fileSize (e fileFilter) no interceptor para evitar arquivo gigante enchendo memória ou disco.
+    pattern-either:
+      - pattern: FileInterceptor($N)
+      - pattern: FilesInterceptor($N)
+      - pattern: FilesInterceptor($N, $C)
+      - pattern: FileFieldsInterceptor($F)
+      - pattern: AnyFilesInterceptor()
+
+  - id: alberi-guard-cors-aberto
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: CORS aceita qualquer origem. Restrinja às URLs do front.
+    pattern-either:
+      - pattern: $APP.enableCors()
+      - pattern: '$APP.enableCors({..., origin: "*", ...})'
+      - pattern: '$APP.enableCors({..., origin: true, ...})'
+
+  - id: alberi-guard-jwt-ignora-expiracao
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: JWT aceito mesmo vencido. Remova ignoreExpiration.
+    pattern: '{..., ignoreExpiration: true, ...}'
+
+  - id: alberi-guard-typeorm-synchronize
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: synchronize ligado altera o banco sozinho ao subir a API. Em produção deve ficar desligado.
+    pattern: '{..., synchronize: true, ...}'
+
+  - id: alberi-guard-segredo-no-front
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Variável NEXT_PUBLIC_ ou EXPO_PUBLIC_ com nome de segredo vai para o navegador ou para dentro do app.
+    patterns:
+      - pattern: process.env.$VAR
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: ^(NEXT_PUBLIC|EXPO_PUBLIC)_.*(SECRET|TOKEN|PASSWORD|SENHA|PRIVATE|API_KEY|APIKEY).*$

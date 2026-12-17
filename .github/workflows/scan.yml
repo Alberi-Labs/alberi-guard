@@ -1,0 +1,386 @@
+name: Alberi Guard
+
+on:
+  workflow_call:
+    inputs:
+      site_url:
+        description: URL pública do front (ex. https://app.exemplo.com.br)
+        type: string
+        default: ''
+      api_url:
+        description: Base pública da API, como o navegador chama (ex. https://app.exemplo.com.br/api/proxy)
+        type: string
+        default: ''
+      rota_login:
+        description: Rota de login relativa à api_url (ex. /auth/login)
+        type: string
+        default: ''
+      campo_usuario:
+        type: string
+        default: email
+      campo_senha:
+        type: string
+        default: password
+      rota_chat:
+        description: Rota do chat com IA para testar injeção de prompt e limite (ex. /suporte/chat)
+        type: string
+        default: ''
+      campo_chat:
+        type: string
+        default: mensagem
+      rotas_custo:
+        description: 'JSON com rotas que geram custo, ex. [{"metodo":"POST","caminho":"/auth/forgot-password","corpo":{"email":"{email}"}}]'
+        type: string
+        default: ''
+      ssh_usuario:
+        description: Usuário SSH do servidor para o vigia dos logs (precisa estar no grupo adm)
+        type: string
+        default: ''
+      testes_ativos:
+        description: Força bruta no login e rajada de requisições
+        type: boolean
+        default: true
+      agente_ia:
+        type: boolean
+        default: true
+      modelo_ia:
+        type: string
+        default: claude-sonnet-5-5
+      max_turnos_ia:
+        type: number
+        default: 80
+      guard_ref:
+        description: Versão do alberi-guard usada nas regras e scripts
+        type: string
+        default: main
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+      ALBERI_GUARD_HOST:
+        description: IP do servidor para varrer portas abertas e rodar o vigia
+        required: false
+      ALBERI_GUARD_TOKEN:
+        description: Identifica o scanner para as armadilhas do app não o bloquearem
+        required: false
+      ALBERI_GUARD_CONTA_A:
+        description: 'Conta de teste da empresa A, no formato usuario|senha'
+        required: false
+      ALBERI_GUARD_CONTA_B:
+        description: 'Conta de teste da empresa B, no formato usuario|senha'
+        required: false
+      ALBERI_GUARD_SSH_KEY:
+        required: false
+      ALBERI_GUARD_AVISO_URL:
+        required: false
+      ALBERI_GUARD_AVISO_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  segredos:
+    name: Segredos no histórico (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          mkdir -p gg
+          docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:latest \
+            git /repo --redact --exit-code 0 \
+            --report-format json --report-path /repo/gg/gitleaks.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-segredos
+          path: gg/
+          retention-days: 30
+
+  dependencias:
+    name: Pacotes vulneráveis e maliciosos (Trivy + OSV)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: trivy
+        run: |
+          mkdir -p gg
+          docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:latest fs \
+            --scanners vuln,misconfig --skip-dirs node_modules \
+            --format json --output /src/gg/trivy.json /src
+      # OSV inclui a base de pacotes maliciosos (MAL-*), não só CVE.
+      - name: osv-scanner
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src ghcr.io/google/osv-scanner:latest \
+            scan source -r --format json /src > gg/osv.json || true
+          test -s gg/osv.json || rm -f gg/osv.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-dependencias
+          path: gg/
+          retention-days: 30
+
+  codigo:
+    name: Código (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - name: semgrep
+        run: |
+          mkdir -p gg
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:latest semgrep scan \
+            --config p/typescript --config p/javascript --config p/react \
+            --config p/nodejs --config p/owasp-top-ten --config p/docker \
+            --config p/github-actions --config p/secrets \
+            --config .alberi-guard/regras \
+            --exclude .alberi-guard --exclude node_modules --exclude dist --exclude .next \
+            --json --output gg/semgrep.json || true
+          test -s gg/semgrep.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-codigo
+          path: gg/
+          retention-days: 30
+
+  configuracao:
+    name: Configuração (força bruta, robôs, portas, env)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: mkdir -p gg && node .alberi-guard/scripts/checklist.mjs gg .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-configuracao
+          path: gg/
+          retention-days: 30
+
+  ataque:
+    name: Ataque controlado ao app no ar
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: portas abertas no servidor
+        env:
+          HOST: ${{ secrets.ALBERI_GUARD_HOST }}
+        run: |
+          mkdir -p gg
+          if [ -z "$HOST" ]; then echo "ALBERI_GUARD_HOST ausente, varredura de portas pulada"; exit 0; fi
+          echo "::add-mask::$HOST"
+          sudo apt-get install -y -qq nmap > /dev/null
+          nmap -Pn -sT --top-ports 1000 -T4 --open -oG gg/nmap.txt "$HOST" > /dev/null || true
+          nmap -Pn -p22 --script ssh-auth-methods "$HOST" > gg/ssh.txt 2>&1 || true
+      - name: ataque
+        env:
+          GG_SITE_URL: ${{ inputs.site_url }}
+          GG_API_URL: ${{ inputs.api_url }}
+          GG_ROTA_LOGIN: ${{ inputs.rota_login }}
+          GG_CAMPO_USUARIO: ${{ inputs.campo_usuario }}
+          GG_CAMPO_SENHA: ${{ inputs.campo_senha }}
+          GG_TESTES_ATIVOS: ${{ inputs.testes_ativos }}
+          GG_HOST: ${{ secrets.ALBERI_GUARD_HOST }}
+          GG_GUARD_TOKEN: ${{ secrets.ALBERI_GUARD_TOKEN }}
+        run: |
+          if [ -z "$GG_SITE_URL$GG_API_URL$GG_HOST" ]; then
+            echo '{"achados":[],"avisos":["ataque pulado: site_url, api_url e ALBERI_GUARD_HOST vazios"]}' > gg/ataque.json
+            exit 0
+          fi
+          node .alberi-guard/scripts/ataque.mjs gg .
+          rm -f gg/nmap.txt gg/ssh.txt
+      - name: testes logados (entre empresas, chat com IA, rotas de custo)
+        env:
+          GG_API_URL: ${{ inputs.api_url }}
+          GG_ROTA_LOGIN: ${{ inputs.rota_login }}
+          GG_CAMPO_USUARIO: ${{ inputs.campo_usuario }}
+          GG_CAMPO_SENHA: ${{ inputs.campo_senha }}
+          GG_ROTA_CHAT: ${{ inputs.rota_chat }}
+          GG_CAMPO_CHAT: ${{ inputs.campo_chat }}
+          GG_ROTAS_CUSTO: ${{ inputs.rotas_custo }}
+          GG_TESTES_ATIVOS: ${{ inputs.testes_ativos }}
+          GG_CONTA_A: ${{ secrets.ALBERI_GUARD_CONTA_A }}
+          GG_CONTA_B: ${{ secrets.ALBERI_GUARD_CONTA_B }}
+          GG_GUARD_TOKEN: ${{ secrets.ALBERI_GUARD_TOKEN }}
+        run: node .alberi-guard/scripts/logado.mjs gg .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-ataque
+          path: gg/
+          retention-days: 30
+
+  vigia:
+    name: Vigia dos logs da semana
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: ler access.log no servidor
+        env:
+          HOST: ${{ secrets.ALBERI_GUARD_HOST }}
+          CHAVE: ${{ secrets.ALBERI_GUARD_SSH_KEY }}
+          USUARIO: ${{ inputs.ssh_usuario }}
+        run: |
+          mkdir -p gg
+          if [ -z "$HOST" ] || [ -z "$CHAVE" ] || [ -z "$USUARIO" ]; then
+            echo '{"achados":[],"avisos":["vigia pulado: ALBERI_GUARD_HOST, ALBERI_GUARD_SSH_KEY ou ssh_usuario vazios"]}' > gg/vigia.json
+            exit 0
+          fi
+          echo "::add-mask::$HOST"
+          install -m 600 /dev/null ~/chave && printf '%s\n' "$CHAVE" > ~/chave
+          ssh -i ~/chave -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 "$USUARIO@$HOST" 'node - --horas 168' \
+            < .alberi-guard/scripts/vigia.mjs > gg/vigia-bruto.json || true
+          rm -f ~/chave
+          node .alberi-guard/scripts/vigia-relatorio.mjs gg
+          rm -f gg/vigia-bruto.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-vigia
+          path: gg/
+          retention-days: 30
+
+  agente:
+    name: Agente IA (Claude)
+    needs: [segredos, dependencias, codigo, configuracao, ataque, vigia]
+    if: always() && inputs.agente_ia
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: gg-*
+          path: .alberi-guard-entrada
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # O agente só lê; sem Bash, nada do repositório é executado.
+      - name: auditoria
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODELO: ${{ inputs.modelo_ia }}
+          MAX_TURNOS: ${{ inputs.max_turnos_ia }}
+        run: |
+          mkdir -p gg
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo '{"pulado":true}' > gg/ia.json
+            exit 0
+          fi
+          node .alberi-guard/scripts/resumo-agente.mjs .alberi-guard-entrada > .alberi-guard-entrada/achados-ferramentas.json
+          npx -y @anthropic-ai/claude-code@latest -p "$(cat .alberi-guard/agente/prompt.md)" \
+            --model "$MODELO" --max-turns "$MAX_TURNOS" \
+            --allowedTools "Read,Grep,Glob" \
+            --output-format json > gg/ia.json || true
+          test -s gg/ia.json || echo '{"erro":"agente sem saída"}' > gg/ia.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gg-agente
+          path: gg/
+          retention-days: 30
+
+  relatorio:
+    name: Relatório
+    needs: [segredos, dependencias, codigo, configuracao, ataque, vigia, agente]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gg-*
+          path: gg
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: issue anterior
+        id: anterior
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TITULO="Alberi Guard: relatório de segurança"
+          NUM=$(gh issue list --label alberi-guard --state open --json number,title \
+            --jq "map(select(.title == \"$TITULO\")) | .[0].number // empty" 2>/dev/null || true)
+          NOTA=""
+          if [ -n "$NUM" ]; then
+            NOTA=$(gh issue view "$NUM" --json body --jq .body | grep -o 'Nota de segurança: [0-9]*' | grep -o '[0-9]*$' || true)
+          fi
+          echo "num=$NUM" >> "$GITHUB_OUTPUT"
+          echo "nota=$NOTA" >> "$GITHUB_OUTPUT"
+      - name: montar relatório
+        env:
+          GG_NOTA_ANTERIOR: ${{ steps.anterior.outputs.nota }}
+          GG_REPO: ${{ github.repository }}
+          GG_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GG_JOBS: ${{ toJSON(needs) }}
+        run: |
+          node .alberi-guard/scripts/relatorio.mjs gg
+          cat gg/relatorio.md >> "$GITHUB_STEP_SUMMARY"
+      - name: publicar na issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TITULO="Alberi Guard: relatório de segurança"
+          NUM="${{ steps.anterior.outputs.num }}"
+          gh label create alberi-guard --color B60205 --description "Varredura do Alberi Guard" --force
+          if [ -z "$NUM" ]; then
+            gh issue create --title "$TITULO" --label alberi-guard --body-file gg/relatorio.md
+          else
+            gh issue edit "$NUM" --body-file gg/relatorio.md
+            gh issue comment "$NUM" --body-file gg/resumo.md
+          fi
+      - name: alerta no WhatsApp
+        env:
+          GG_AVISO_URL: ${{ secrets.ALBERI_GUARD_AVISO_URL }}
+          GG_AVISO_TOKEN: ${{ secrets.ALBERI_GUARD_AVISO_TOKEN }}
+        run: |
+          if [ -f gg/alerta.txt ]; then node .alberi-guard/scripts/aviso.mjs "$(cat gg/alerta.txt)"; else echo "sem crítico nem queda de nota"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alberi-guard-relatorio
+          path: |
+            gg/relatorio.md
+            gg/achados.json
+          retention-days: 90

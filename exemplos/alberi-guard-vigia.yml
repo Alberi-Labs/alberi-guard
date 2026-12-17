@@ -1,0 +1,20 @@
+name: Alberi Guard vigia
+
+on:
+  schedule:
+    - cron: "0 11 * * *" # todo dia às 08:00 de Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vigia:
+    uses: Alberi-Labs/alberi-guard/.github/workflows/vigia.yml@main
+    with:
+      ssh_usuario: deploy
+    secrets:
+      ALBERI_GUARD_HOST: ${{ secrets.SERVER_HOST }}
+      ALBERI_GUARD_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+      ALBERI_GUARD_AVISO_URL: ${{ secrets.ALBERI_GUARD_AVISO_URL }}
+      ALBERI_GUARD_AVISO_TOKEN: ${{ secrets.ALBERI_GUARD_AVISO_TOKEN }}

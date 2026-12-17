@@ -1,0 +1,32 @@
+name: Alberi Guard
+
+on:
+  schedule:
+    - cron: "0 9 * * 1" # segunda às 06:00 de Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  alberi-guard:
+    uses: Alberi-Labs/alberi-guard/.github/workflows/scan.yml@main
+    with:
+      site_url: https://app.exemplo.com.br
+      api_url: https://app.exemplo.com.br/api/proxy
+      rota_login: /auth/login
+      rota_chat: /suporte/chat
+      rotas_custo: >-
+        [{"metodo":"POST","caminho":"/auth/forgot-password","corpo":{"email":"{email}"}},
+         {"metodo":"POST","caminho":"/auth/codigo","corpo":{"telefone":"{telefone}"}}]
+      ssh_usuario: deploy
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ALBERI_GUARD_HOST: ${{ secrets.SERVER_HOST }}
+      ALBERI_GUARD_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+      ALBERI_GUARD_TOKEN: ${{ secrets.ALBERI_GUARD_TOKEN }}
+      ALBERI_GUARD_CONTA_A: ${{ secrets.ALBERI_GUARD_CONTA_A }}
+      ALBERI_GUARD_CONTA_B: ${{ secrets.ALBERI_GUARD_CONTA_B }}
+      ALBERI_GUARD_AVISO_URL: ${{ secrets.ALBERI_GUARD_AVISO_URL }}
+      ALBERI_GUARD_AVISO_TOKEN: ${{ secrets.ALBERI_GUARD_AVISO_TOKEN }}

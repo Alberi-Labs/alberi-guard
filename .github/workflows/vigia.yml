@@ -1,0 +1,60 @@
+name: Alberi Guard vigia
+
+on:
+  workflow_call:
+    inputs:
+      horas:
+        type: number
+        default: 24
+      ssh_usuario:
+        type: string
+        required: true
+      guard_ref:
+        type: string
+        default: main
+    secrets:
+      ALBERI_GUARD_HOST:
+        required: true
+      ALBERI_GUARD_SSH_KEY:
+        required: true
+      ALBERI_GUARD_AVISO_URL:
+        required: false
+      ALBERI_GUARD_AVISO_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  vigia:
+    name: Vigia dos logs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Alberi-Labs/alberi-guard
+          ref: ${{ inputs.guard_ref }}
+          path: .alberi-guard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: ler access.log e avisar o que for urgente
+        env:
+          HOST: ${{ secrets.ALBERI_GUARD_HOST }}
+          CHAVE: ${{ secrets.ALBERI_GUARD_SSH_KEY }}
+          USUARIO: ${{ inputs.ssh_usuario }}
+          HORAS: ${{ inputs.horas }}
+          GG_APP: ${{ github.repository }}
+          GG_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GG_AVISO_URL: ${{ secrets.ALBERI_GUARD_AVISO_URL }}
+          GG_AVISO_TOKEN: ${{ secrets.ALBERI_GUARD_AVISO_TOKEN }}
+        run: |
+          echo "::add-mask::$HOST"
+          mkdir -p gg
+          install -m 600 /dev/null ~/chave && printf '%s\n' "$CHAVE" > ~/chave
+          ssh -i ~/chave -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 "$USUARIO@$HOST" "node - --horas $HORAS" \
+            < .alberi-guard/scripts/vigia.mjs > gg/vigia-bruto.json || true
+          rm -f ~/chave
+          node .alberi-guard/scripts/vigia-relatorio.mjs gg --avisar
+          node -e "const d=require('./gg/vigia.json');for(const a of d.achados)console.log(a.severidade,'|',a.titulo);for(const a of d.avisos)console.log('aviso |',a)" >> "$GITHUB_STEP_SUMMARY"
